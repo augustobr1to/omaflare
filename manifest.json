@@ -1,0 +1,50 @@
+{
+  "schemaVersion": 1,
+  "id": "augustobr1to.omaflare",
+  "name": "Omaflare",
+  "version": "1.0.0",
+  "author": "augustobr1to",
+  "license": "MIT",
+  "description": "Cloudflare in the Omarchy bar through the cf CLI: your zones, DNS records, cache purge, Development Mode and Under Attack, with the dashboard one key away.",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "Panel.qml"
+  },
+  "barWidget": {
+    "displayName": "Omaflare",
+    "description": "Cloudflare zones, DNS records, cache purge, Development Mode and Under Attack.",
+    "category": "Tools",
+    "allowMultiple": false,
+    "defaultSection": "right",
+    "defaults": {
+      "label": "Off",
+      "refreshIntervalMin": 10
+    },
+    "schema": [
+      {
+        "key": "label",
+        "type": "enum",
+        "label": "Bar label",
+        "options": [
+          "Off",
+          "Profile",
+          "Title"
+        ],
+        "defaultValue": "Off",
+        "description": "Optional text beside the icon: the cf auth profile, or the plugin title."
+      },
+      {
+        "key": "refreshIntervalMin",
+        "type": "integer",
+        "label": "Check the login every (minutes)",
+        "min": 1,
+        "max": 1440,
+        "step": 1,
+        "defaultValue": 10,
+        "description": "How often cf auth whoami runs while the panel is closed."
+      }
+    ]
+  }
+}
