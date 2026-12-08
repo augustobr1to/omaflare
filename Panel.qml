@@ -626,6 +626,7 @@ Panel {
 
       Text {
         id: zoneIcon
+        anchors.left: parent.left
         anchors.verticalCenter: parent.verticalCenter
         textFormat: Text.PlainText
         text: "\u{F059F}"
@@ -639,7 +640,9 @@ Panel {
         anchors.left: zoneIcon.right
         anchors.leftMargin: Style.space(10)
         anchors.verticalCenter: parent.verticalCenter
-        width: Math.max(0, Math.min(implicitWidth, actions.x - x - Style.space(8)))
+        // Sized from the row's width, not from x, so a right-to-left layout
+        // (which mirrors anchors) keeps the same room for the name.
+        width: Math.max(0, Math.min(implicitWidth, parent.width - zoneIcon.width - actions.width - Style.space(18)))
         textFormat: Text.PlainText
         text: block.zone.name
         color: block.lit ? omaflare.accent : omaflare.foreground
@@ -782,7 +785,7 @@ Panel {
 
     ValueRow {
       label: strings.t("row.status")
-      value: omaflare.statusText(block.zone) + (block.zone.plan !== "" ? " · " + block.zone.plan : "")
+      value: block.zone.plan !== "" ? strings.t("status.withPlan").arg(omaflare.statusText(block.zone)).arg(block.zone.plan) : omaflare.statusText(block.zone)
       alarming: block.zone.status !== "active" || block.zone.paused
     }
 
@@ -852,7 +855,8 @@ Panel {
 
           Text {
             id: recordType
-            x: Style.space(4)
+            anchors.left: parent.left
+            anchors.leftMargin: Style.space(4)
             width: Style.space(48)
             anchors.verticalCenter: parent.verticalCenter
             textFormat: Text.PlainText
@@ -941,6 +945,7 @@ Panel {
 
     Text {
       id: rowLabel
+      anchors.left: parent.left
       width: parent.width * omaflare.labelColumnRatio
       anchors.verticalCenter: parent.verticalCenter
       textFormat: Text.PlainText

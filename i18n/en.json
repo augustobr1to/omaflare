@@ -83,5 +83,6 @@
   "attack.confirmOn": "Press again to turn Under Attack on for %1",
   "attack.confirmOff": "Press again to turn Under Attack off for %1",
   "status.attackOffMedium": "Under Attack mode off. The earlier level wasn't known, so it's now medium",
-  "error.timeout": "cf didn't answer in time"
+  "error.timeout": "cf didn't answer in time",
+  "status.withPlan": "%1 · %2"
 }

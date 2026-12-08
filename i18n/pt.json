@@ -83,5 +83,6 @@
   "attack.confirmOn": "Pressione de novo para ligar o Under Attack em %1",
   "attack.confirmOff": "Pressione de novo para desligar o Under Attack em %1",
   "status.attackOffMedium": "Modo Under Attack desligado. O nível anterior não era conhecido, então agora é médio",
-  "error.timeout": "O cf não respondeu a tempo"
+  "error.timeout": "O cf não respondeu a tempo",
+  "status.withPlan": "%1 · %2"
 }

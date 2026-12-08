@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.2
+
+- Right-to-left languages (Arabic, Hebrew, Persian, Urdu): the zone rows, the labelled lines and the DNS records are laid out with anchors, so they mirror properly instead of overlapping.
+- The status line keeps "status · plan" as one translatable string.
+- The saved Under Attack levels (`levelsBefore`) are declared among the widget's defaults.
+
 ## 1.0.1
 
 Security fixes from a review.
