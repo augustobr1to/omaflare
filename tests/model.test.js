@@ -142,3 +142,58 @@ test("demo data uses example domains only", () => {
   assert.equal(M.demo("attack").security, "under_attack")
   assert.equal(M.parseRecords(on.records).records.length, 5)
 })
+
+test("displayed and copied text loses control, bidi and zero-width characters", () => {
+  assert.equal(M.clean("v=spf1 -all\nrm -rf ~\n"), "v=spf1 -all rm -rf ~")
+  assert.equal(M.clean("good‮live​⁦x\u0007"), "goodlivex")
+  const r = M.parseRecords(JSON.stringify([{ type: "TXT", name: "a‮b.example.com", content: "line1\r\nline2‏" }]))
+  assert.equal(r.records[0].content, "line1 line2")
+  assert.equal(r.records[0].name, "ab.example.com")
+  const z = M.parseZones(JSON.stringify([zone({ account: { id: "f".repeat(32), name: "Acme‮\nCorp" }, plan: { name: "Pro\u0000" } })])).zones[0]
+  assert.equal(z.accountName, "Acme Corp")
+  assert.equal(z.plan, "Pro")
+  assert.equal(M.firstLine("Boom‮ evil"), "Boom evil")
+})
+
+test("Under Attack: nothing happens while the level is unknown or already right", () => {
+  assert.deepEqual(plain(M.attackPlan(undefined, true, "")), { ok: false, reason: "unknown" })
+  assert.deepEqual(plain(M.attackPlan(undefined, false, "high")), { ok: false, reason: "unknown" })
+  assert.equal(M.attackPlan("under_attack", true).reason, "already")
+  // Off never lowers a zone that isn't Under Attack.
+  assert.equal(M.attackPlan("high", false, "low").reason, "notOn")
+})
+
+test("Under Attack: on saves the level, off restores it or falls back to medium", () => {
+  assert.deepEqual(plain(M.attackPlan("high", true)), { ok: true, level: "under_attack", save: "high", fallback: false })
+  assert.equal(M.attackPlan("weird_level", true).save, "")
+  assert.deepEqual(plain(M.attackPlan("under_attack", false, "high")), { ok: true, level: "high", save: "", fallback: false })
+  assert.deepEqual(plain(M.attackPlan("under_attack", false, undefined)), { ok: true, level: "medium", save: "", fallback: true })
+  assert.equal(M.attackPlan("under_attack", false, "under_attack").level, "medium")
+  assert.equal(M.attackPlan("under_attack", false, "x; rm").fallback, true)
+})
+
+test("saved levels keep only valid zone ids and restorable levels", () => {
+  const good = "a".repeat(32)
+  const saved = M.parseLevelsBefore({ [good]: "high", ["b".repeat(32)]: "under_attack", "../x": "low", ["c".repeat(32)]: "<b>" })
+  assert.deepEqual(plain(saved), { [good]: "high" })
+  assert.deepEqual(plain(M.parseLevelsBefore(JSON.stringify({ [good]: "low" }))), { [good]: "low" })
+  assert.deepEqual(plain(M.parseLevelsBefore(null)), {})
+  assert.deepEqual(plain(M.parseLevelsBefore([1, 2])), {})
+})
+
+test("two presses: the first arms, the same second fires, anything else re-arms", () => {
+  const z1 = "1".repeat(32), z2 = "2".repeat(32)
+  let s = M.arm("", "attack", z1)
+  assert.deepEqual(plain(s), { fire: false, armed: "attack:" + z1 })
+  assert.deepEqual(plain(M.arm(s.armed, "attack", z1)), { fire: true, armed: "" })
+  assert.equal(M.arm(s.armed, "attack", z2).fire, false)
+  assert.equal(M.arm(s.armed, "dev", z1).fire, false)
+  assert.equal(M.armedZone("dev:" + z1), z1)
+  assert.equal(M.armedAction("purge:" + z1), "purge")
+  assert.equal(M.armedZone(""), "")
+})
+
+test("a timed-out run is its own kind of error", () => {
+  assert.equal(M.classifyError("timed out"), "timeout")
+  assert.equal(M.classifyError("connection timed out after 5000ms"), "network")
+})

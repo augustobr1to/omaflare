@@ -1,6 +1,5 @@
 import QtQuick
 import Quickshell
-import Quickshell.Io
 import "Model.js" as Model
 
 // Talks to the Cloudflare CLI, `cf`. Every command goes in as an argv list,
@@ -37,14 +36,23 @@ Item {
   property var records: ({})
   property var security: ({})
   property var loading: ({})
-  // The level a zone had before Under Attack, so turning it off restores it.
-  property var _levelBefore: ({})
+  // The level each zone had before Under Attack, so turning it off restores
+  // it. Kept in the plugin's `levelsBefore` setting so a shell reload between
+  // on and off doesn't lose it; `persistLevels` asks the panel to save it.
+  signal persistLevels(var levels)
+  readonly property var levelsBefore: _levelsLocal !== null ? _levelsLocal
+    : Model.parseLevelsBefore(settings ? settings.levelsBefore : null)
+  property var _levelsLocal: null
+  // Under Attack requests waiting for the zone's level to be read first.
+  property var _pendingAttack: ({})
+  // Reads waiting for a free reader.
+  property var _readQueue: []
   property string lastError: ""
   property string errorKind: ""
   property string flashKey: ""
   property string _flashOnSuccess: ""
   property string _actionZone: ""
-  readonly property bool busy: actionProc.running
+  readonly property bool busy: actionProc.busy
 
   readonly property bool signedIn: whoami.authenticated
   // A zone left in Development Mode or Under Attack: worth the bar's color.
@@ -90,8 +98,8 @@ Item {
 
   function refresh() {
     if (demoing || !probed) return
-    if (!installed) { if (!whichProc.running) whichProc.running = true; return }
-    if (!whoamiProc.running) whoamiProc.running = true
+    if (!installed) { whichProc.start(["which", "cf"]); return }
+    whoamiProc.start(Model.whoamiCommand())
   }
 
   function loadZones() {
@@ -108,21 +116,32 @@ Item {
     runRead("dns:" + zone.id, command)
   }
 
-  function loadSecurity(zone) {
-    if (!zone || demoing || security[zone.id] !== undefined) return
+  function loadSecurity(zone, force) {
+    if (!zone || demoing || (!force && security[zone.id] !== undefined)) return
     var command = Model.settingCommand(zone.id, "security_level")
     if (command.length === 0 || loading["sec:" + zone.id]) return
     runRead("sec:" + zone.id, command)
   }
 
+  // Start a read on a free reader, or queue it until one is free.
   function runRead(key, command) {
-    for (var i = 0; i < readers.count; i++) {
+    loading = setIn(loading, key, true)
+    for (var q = 0; q < _readQueue.length; q++) if (_readQueue[q].key === key) return
+    var queue = _readQueue.slice()
+    queue.push({ key: key, command: command })
+    _readQueue = queue
+    pumpReads()
+  }
+
+  function pumpReads() {
+    for (var i = 0; i < readers.count && _readQueue.length > 0; i++) {
       var worker = readers.objectAt(i)
-      if (worker && !worker.busy) {
-        loading = setIn(loading, key, true)
-        worker.start(key, command)
-        return
-      }
+      if (!worker || worker.busy) continue
+      var queue = _readQueue.slice()
+      var job = queue.shift()
+      _readQueue = queue
+      worker.key = job.key
+      worker.start(job.command)
     }
   }
 
@@ -136,7 +155,21 @@ Item {
     } else if (key.indexOf("sec:") === 0) {
       var setting = Model.parseSetting(out)
       if (exitCode === 0 && setting.ok) security = setIn(security, id, setting.value)
+      else fail(err)
+      // An Under Attack request that waited for this read goes ahead now.
+      if (_pendingAttack[id] !== undefined) {
+        var on = _pendingAttack[id]
+        _pendingAttack = setIn(_pendingAttack, id, undefined)
+        var zone = zoneById(id)
+        if (zone && security[id] !== undefined) setUnderAttack(zone, on)
+      }
     }
+    Qt.callLater(pumpReads)
+  }
+
+  function zoneById(id) {
+    for (var i = 0; i < zones.length; i++) if (zones[i].id === id) return zones[i]
+    return null
   }
 
   function fail(stderr) {
@@ -171,15 +204,61 @@ Item {
     return runAction(Model.devModeCommand(zone.id, on), zone.id, on ? "devOn" : "devOff")
   }
 
+  // Turn Under Attack on or off. Returns what happened, for the panel and IPC:
+  //   "ok", "restored to medium", "reading level first", "already on",
+  //   "not on", "busy" or "unknown level". Nothing changes while the zone's
+  //   current level is unknown: it is read first and the request carried out
+  //   once it arrives, so "off" never lowers a zone that wasn't Under Attack.
   function setUnderAttack(zone, on) {
-    if (!zone) return false
+    if (!zone) return "unknown zone"
     var current = security[zone.id]
-    var level = on ? "under_attack" : (_levelBefore[zone.id] || "medium")
-    if (on && current && current !== "under_attack") _levelBefore = setIn(_levelBefore, zone.id, current)
-    if (demoing) { security = setIn(security, zone.id, level); flash(on ? "attackOn" : "attackOff"); return true }
-    if (!runAction(Model.securityCommand(zone.id, level), zone.id, on ? "attackOn" : "attackOff")) return false
-    security = setIn(security, zone.id, level)
-    return true
+    if (current === undefined && demoing) current = "medium"
+    if (current === undefined) {
+      _pendingAttack = setIn(_pendingAttack, zone.id, on)
+      loadSecurity(zone, true)
+      return "reading level first"
+    }
+    var plan = Model.attackPlan(current, on, levelsBefore[zone.id])
+    if (!plan.ok) return plan.reason === "already" ? "already on" : plan.reason === "notOn" ? "not on" : "unknown level"
+    var flashKey = on ? "attackOn" : (plan.fallback ? "attackOffMedium" : "attackOff")
+    if (demoing) { security = setIn(security, zone.id, plan.level); flash(flashKey); return plan.fallback ? "restored to medium" : "ok" }
+    if (!runAction(Model.securityCommand(zone.id, plan.level), zone.id, flashKey)) return "busy"
+    if (on && plan.save !== "") saveLevel(zone.id, plan.save)
+    else if (!on) saveLevel(zone.id, undefined)
+    security = setIn(security, zone.id, plan.level)
+    return plan.fallback ? "restored to medium" : "ok"
+  }
+
+  function saveLevel(id, level) {
+    var next = setIn(levelsBefore, id, level)
+    _levelsLocal = next
+    persistLevels(next)
+  }
+
+  // Refresh from the header, the bar or IPC: zones again, and every security
+  // level already shown read again, since the dashboard may have changed it.
+  function refreshAll() {
+    refresh()
+    loadZones()
+    var known = Object.keys(security)
+    if (known.length === 0) return
+    security = ({})
+    for (var i = 0; i < known.length; i++) {
+      var zone = zoneById(known[i])
+      if (zone) loadSecurity(zone, true)
+    }
+  }
+
+  // `r` on a zone: read everything about it again, its level included.
+  function refreshZone(zone) {
+    refresh()
+    loadZones()
+    if (!zone) return
+    if (security[zone.id] !== undefined) {
+      security = setIn(security, zone.id, undefined)
+      loadSecurity(zone, true)
+    }
+    if (records[zone.id]) loadRecords(zone, true)
   }
 
   function purge(zone) {
@@ -234,11 +313,10 @@ Item {
     onTriggered: root.flashKey = ""
   }
 
-  Process {
+  Run {
     id: whichProc
-    command: ["which", "cf"]
-    running: true
-    onExited: function(exitCode) {
+    Component.onCompleted: start(["which", "cf"])
+    onFinished: function(exitCode, out, err) {
       root.probed = true
       if (root.demoing) return
       root.installed = exitCode === 0
@@ -246,16 +324,13 @@ Item {
     }
   }
 
-  Process {
+  Run {
     id: whoamiProc
-    command: Model.whoamiCommand()
-    stdout: StdioCollector {
-      waitForEnd: true
-      onStreamFinished: {
-        if (root.demoing) return
-        var parsed = Model.parseWhoami(text)
-        if (parsed.ok) root.whoami = parsed
-      }
+    onFinished: function(exitCode, out, err) {
+      if (root.demoing) return
+      var parsed = Model.parseWhoami(out)
+      if (parsed.ok) root.whoami = parsed
+      else if (exitCode !== 0) root.fail(err)
     }
   }
 
@@ -276,13 +351,16 @@ Item {
 
   Run {
     id: actionProc
+    timeout: 60000
     onFinished: function(exitCode, out, err) {
       if (exitCode === 0) root.flash(root._flashOnSuccess)
-      else {
-        root.fail(err)
-        // Undo the optimistic level; the next read tells the truth.
-        root.security = root.setIn(root.security, root._actionZone, undefined)
-      }
+      else root.fail(err)
+      // Whatever the outcome, read the zone's level again rather than trust
+      // the optimistic one.
+      var known = root.security[root._actionZone] !== undefined
+      root.security = root.setIn(root.security, root._actionZone, undefined)
+      var zone = root.zoneById(root._actionZone)
+      if (known && zone) root.loadSecurity(zone, true)
       root.loadZones()
     }
   }
@@ -291,46 +369,9 @@ Item {
   Instantiator {
     id: readers
     model: 2
-    delegate: Process {
-      id: worker
+    delegate: Run {
       property string key: ""
-      property bool busy: false
-      property bool gotExit: false
-      property int gotStreams: 0
-      property int code: -1
-      property string out: ""
-      property string err: ""
-
-      function start(k, command) {
-        key = k
-        busy = true
-        gotExit = false
-        gotStreams = 0
-        out = ""
-        err = ""
-        worker.command = command
-        worker.running = true
-      }
-
-      function settle() {
-        if (!busy || !gotExit || gotStreams < 2) return
-        busy = false
-        root.readFinished(key, code, out, err)
-      }
-
-      stdout: StdioCollector {
-        waitForEnd: true
-        onStreamFinished: { worker.out = String(text || ""); worker.gotStreams++; worker.settle() }
-      }
-      stderr: StdioCollector {
-        waitForEnd: true
-        onStreamFinished: { worker.err = String(text || "").slice(0, 4096); worker.gotStreams++; worker.settle() }
-      }
-      onExited: function(exitCode) {
-        code = exitCode
-        gotExit = true
-        settle()
-      }
+      onFinished: function(exitCode, out, err) { root.readFinished(key, exitCode, out, err) }
     }
   }
 }

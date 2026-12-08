@@ -12,7 +12,7 @@ const qml = fs.readdirSync(root).filter((f) => f.endsWith(".qml")).map((f) => fs
 
 // Keys built at run time, listed here because no literal names them.
 const dynamic = [
-  "status.copied", "status.devOn", "status.devOff", "status.attackOn", "status.attackOff", "status.purged",
+  "status.copied", "status.devOn", "status.devOff", "status.attackOn", "status.attackOff", "status.attackOffMedium", "status.purged",
   "copy.name", "copy.zoneId", "copy.accountId", "copy.nameServers",
   "zone.active", "zone.pending", "zone.initializing", "zone.moved", "zone.deleted", "zone.deactivated", "zone.read only", "zone.other",
   "security.off", "security.essentially_off", "security.low", "security.medium", "security.high", "security.under_attack"

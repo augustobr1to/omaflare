@@ -20,6 +20,15 @@ function str(value, max) {
   return text.length > limit ? text.slice(0, limit) : text
 }
 
+// Text shown or copied from the API: no control characters, and none of the
+// bidi or zero-width marks that make one string look like another. Line
+// breaks become spaces, so a copied value is always one line.
+var INVISIBLE = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g
+
+function clean(value, max) {
+  return str(value, max).replace(/[\r\n\t]+/g, " ").replace(INVISIBLE, "").trim()
+}
+
 function json(text) {
   var raw = String(text || "").trim()
   if (raw === "" || raw.length > 4194304) return null
@@ -91,8 +100,8 @@ function parseZone(raw) {
     status: ZONE_STATUS.indexOf(status) !== -1 ? status : "other",
     paused: raw.paused === true,
     accountId: safeId(account.id),
-    accountName: str(account.name, 80),
-    plan: str(plan.name, 40),
+    accountName: clean(account.name, 80),
+    plan: clean(plan.name, 40),
     nameServers: ns,
     devSeconds: isFinite(dev) && dev > 0 ? Math.round(dev) : 0
   }
@@ -126,8 +135,8 @@ function parseRecords(text) {
     out.records.push({
       id: safeId(r.id),
       type: type,
-      name: str(r.name).replace(/\.$/, ""),
-      content: str(r.content, 512),
+      name: clean(r.name).replace(/\.$/, ""),
+      content: clean(r.content, 512),
       proxied: r.proxied === true,
       ttl: isFinite(ttl) && ttl > 0 ? Math.round(ttl) : 0
     })
@@ -184,6 +193,41 @@ function securityCommand(zoneId, level) {
 }
 
 // Purge everything. `--force` skips cf's own prompt; the panel asks first.
+// What turning Under Attack on or off should do, given the zone's level now
+// and the level saved when it went on. Nothing happens while the level is
+// unknown, turning on a zone already on, or turning off a zone that isn't.
+//   { ok, level, save, fallback, reason }
+function attackPlan(current, on, before) {
+  if (current === undefined || current === null || current === "") return { ok: false, reason: "unknown" }
+  if (on) {
+    if (current === "under_attack") return { ok: false, reason: "already" }
+    return { ok: true, level: "under_attack", save: restorable(current) ? current : "", fallback: false }
+  }
+  if (current !== "under_attack") return { ok: false, reason: "notOn" }
+  var back = restorable(before) ? before : ""
+  return { ok: true, level: back || "medium", save: "", fallback: back === "" }
+}
+
+function restorable(level) {
+  return SECURITY_LEVELS.indexOf(level) !== -1 && level !== "under_attack"
+}
+
+// The saved levels, from the plugin's `levelsBefore` setting: zone id to the
+// level the zone had before Under Attack. Anything else is dropped.
+function parseLevelsBefore(setting) {
+  var data = setting
+  if (typeof data === "string") data = json(data)
+  var out = {}
+  if (!data || typeof data !== "object" || Array.isArray(data)) return out
+  var n = 0
+  for (var key in data) {
+    if (n >= MAX_ZONES) break
+    var id = safeId(key)
+    if (id !== "" && restorable(data[key])) { out[id] = data[key]; n++ }
+  }
+  return out
+}
+
 function purgeCommand(zoneId) {
   var id = safeId(zoneId)
   return id === "" ? [] : ["cf", "cache", "purge", "--zone", id, "--body", '{"purge_everything":true}', "--force"]
@@ -237,9 +281,10 @@ function filterZones(zones, query, limit) {
 // cf tells a signed-out or under-scoped session apart in its error text.
 function classifyError(stderr) {
   var text = str(stderr, 4000)
+  if (/^\s*timed out\s*$/.test(text)) return "timeout"
   if (/not (logged|signed) in|not authenticated|cf auth login|unauthorized|authentication error|invalid (access )?token|expired token/i.test(text)) return "auth"
   if (/forbidden|permission|not entitled|scope/i.test(text)) return "denied"
-  if (/enotfound|econnrefused|etimedout|network|fetch failed|getaddrinfo/i.test(text)) return "network"
+  if (/enotfound|econnrefused|etimedout|timed out|network|fetch failed|getaddrinfo/i.test(text)) return "network"
   if (/rate limit|too many requests/i.test(text)) return "rate"
   return "other"
 }
@@ -248,9 +293,27 @@ function firstLine(text) {
   var line = str(text, 2000).replace(/\u001b\[[0-9;]*m/g, "").trim().split("\n")
   for (var i = 0; i < line.length; i++) {
     var l = line[i].replace(/^[│┌└\s]+/, "").trim()
-    if (l !== "" && !/^error$/i.test(l) && l.indexOf("result_info:") !== 0) return l.slice(0, 200)
+    if (l !== "" && !/^error$/i.test(l) && l.indexOf("result_info:") !== 0) return clean(l, 200)
   }
   return ""
+}
+
+// Two presses for anything that changes a zone from the keyboard or a click:
+// the first arms "<action>:<zone id>", a second press of the same thing fires.
+// Anything else re-arms for the new target.
+function arm(current, action, zoneId) {
+  var key = action + ":" + zoneId
+  return current === key ? { fire: true, armed: "" } : { fire: false, armed: key }
+}
+
+function armedZone(armed) {
+  var at = String(armed || "").indexOf(":")
+  return at === -1 ? "" : String(armed).slice(at + 1)
+}
+
+function armedAction(armed) {
+  var at = String(armed || "").indexOf(":")
+  return at === -1 ? "" : String(armed).slice(0, at)
 }
 
 // Minutes left, rounded up, from seconds.
@@ -302,6 +365,8 @@ if (typeof module !== "undefined") {
     devModeCommand: devModeCommand, securityCommand: securityCommand, purgeCommand: purgeCommand,
     loginCommand: loginCommand, logoutCommand: logoutCommand, dashboardUrl: dashboardUrl,
     copyOptions: copyOptions, filterZones: filterZones, classifyError: classifyError, firstLine: firstLine,
-    minutesLeft: minutesLeft, demo: demo, SECURITY_LEVELS: SECURITY_LEVELS
+    minutesLeft: minutesLeft, demo: demo, SECURITY_LEVELS: SECURITY_LEVELS, clean: clean,
+    attackPlan: attackPlan, restorable: restorable, parseLevelsBefore: parseLevelsBefore,
+    arm: arm, armedZone: armedZone, armedAction: armedAction
   }
 }

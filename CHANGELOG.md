@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.0.1
+
+Security fixes from a review.
+
+- Under Attack off acts only on a zone that is Under Attack, and on or off waits until the zone's level is known instead of guessing. The level a zone had before is saved in the widget's settings, so a shell restart doesn't lose it. When it isn't known, off says it fell back to medium.
+- Development Mode and Under Attack ask for a second press, like purge. Zone keys act only once the cursor marks a zone, so typing into the panel can't change the first zone.
+- Every `cf` run has a time limit, so a hung call can't freeze the widget; reads that find both readers busy wait in a queue.
+- Control, bidi and zero-width characters are removed from record names and content, account and plan names; a copied record is one line.
+- `cf` runs from your home folder, so a directory-bound auth profile can't be picked up by accident.
+- Refreshing reads security levels again. CI actions are pinned to commits.
+
 ## 1.0.0
 
 First release.

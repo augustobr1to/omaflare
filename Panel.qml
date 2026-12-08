@@ -48,8 +48,10 @@ Panel {
   property int copyIndex: 0
   property string detailsFor: ""
   property string dnsFor: ""
-  // A purge waits for a second press on the same zone.
-  property string purgeArmed: ""
+  // Purge, Development Mode and Under Attack wait for a second press on the
+  // same zone: "<action>:<zone id>" while armed.
+  property string armed: ""
+  readonly property string armedZoneId: Model.armedZone(armed)
 
   readonly property var selectedZone: cursor >= firstZone && cursor - firstZone < zoneCount ? shownZones[cursor - firstZone] : null
 
@@ -109,26 +111,52 @@ Panel {
     if (dnsFor !== "") cf.loadRecords(zone, false)
   }
 
+  // First press arms, second fires. Returns true when it fired.
+  function confirm(action, zone) {
+    if (!zone) return false
+    var step = Model.arm(armed, action, zone.id)
+    armed = step.armed
+    if (step.fire) armTimer.stop()
+    else armTimer.restart()
+    return step.fire
+  }
+
   function purge(zone) {
-    if (!zone) return
-    if (purgeArmed !== zone.id) {
-      purgeArmed = zone.id
-      purgeTimer.restart()
-      return
-    }
-    purgeArmed = ""
-    cf.purge(zone)
+    if (confirm("purge", zone)) cf.purge(zone)
   }
 
   function toggleDev(zone) {
-    if (zone) cf.setDevMode(zone, zone.devSeconds <= 0)
+    if (confirm("dev", zone)) cf.setDevMode(zone, zone.devSeconds <= 0)
   }
 
   function toggleAttack(zone) {
     if (!zone) return
+    // Read the level on the first press, so the second knows which way to go.
+    if (cf.security[zone.id] === undefined) cf.loadSecurity(zone, false)
+    if (confirm("attack", zone)) cf.setUnderAttack(zone, cf.security[zone.id] !== "under_attack")
+  }
+
+  // What the armed action will do, for the status line.
+  function armedText() {
+    var zone = zoneById(armedZoneId)
+    if (!zone) return ""
+    var action = Model.armedAction(armed)
+    if (action === "purge") return strings.t("purge.confirm").arg(zone.name)
+    if (action === "dev") return (zone.devSeconds > 0 ? strings.t("dev.confirmOff") : strings.t("dev.confirmOn")).arg(zone.name)
     var level = cf.security[zone.id]
-    if (level === undefined) { cf.loadSecurity(zone); return }
-    cf.setUnderAttack(zone, level !== "under_attack")
+    if (level === undefined) return strings.t("attack.confirm").arg(zone.name)
+    return (level === "under_attack" ? strings.t("attack.confirmOff") : strings.t("attack.confirmOn")).arg(zone.name)
+  }
+
+  // Applied locally first so the panel redraws at once; the shell.json write
+  // comes back through the bar as the same value.
+  function persistSettings(values) {
+    var entry = { id: omaflare.moduleName }
+    for (var existing in omaflare.settings) if (existing !== "id") entry[existing] = omaflare.settings[existing]
+    for (var key in values) entry[key] = values[key]
+    omaflare.settings = entry
+    if (omaflare.bar && omaflare.bar.shell && typeof omaflare.bar.shell.updateEntryInline === "function")
+      omaflare.bar.shell.updateEntryInline(omaflare.moduleName, entry)
   }
 
   function moveCursor(dx, dy) {
@@ -147,7 +175,7 @@ Panel {
   function activate() {
     if (copyFor !== "") { copyChoice(copyIndex); return }
     if (cursor === dashIndex) cf.openDashboard(null)
-    else if (cursor === refreshIndex) { cf.refresh(); cf.loadZones() }
+    else if (cursor === refreshIndex) { cf.refreshAll() }
     else if (cursor === accountIndex) { if (cf.signedIn) cf.logout(); else cf.login() }
     else toggleDns(selectedZone)
   }
@@ -174,6 +202,7 @@ Panel {
     if (cf.errorKind === "denied") return strings.t("error.denied")
     if (cf.errorKind === "network") return strings.t("error.network")
     if (cf.errorKind === "rate") return strings.t("error.rate")
+    if (cf.errorKind === "timeout") return strings.t("error.timeout")
     return cf.lastError
   }
 
@@ -194,7 +223,7 @@ Panel {
     cursorActive = false
     cursor = firstZone
     copyFor = ""
-    purgeArmed = ""
+    armed = ""
     if (panel.loadedContent) panel.loadedContent.flick.contentY = 0
     Qt.callLater(function() { if (panel.loadedContent) panel.loadedContent.forceActiveFocus() })
   } else if (panel.loadedContent) {
@@ -203,13 +232,13 @@ Panel {
   onLastIndexChanged: if (cursor > lastIndex) cursor = lastIndex
   onCursorChanged: {
     if (copyFor !== "" && (!selectedZone || selectedZone.id !== copyFor)) copyFor = ""
-    if (purgeArmed !== "" && (!selectedZone || selectedZone.id !== purgeArmed)) purgeArmed = ""
+    if (armed !== "" && (!selectedZone || selectedZone.id !== armedZoneId)) armed = ""
   }
 
   Timer {
-    id: purgeTimer
+    id: armTimer
     interval: 4000
-    onTriggered: omaflare.purgeArmed = ""
+    onTriggered: omaflare.armed = ""
   }
 
 
@@ -218,6 +247,9 @@ Panel {
     settings: omaflare.settings
     panelOpen: omaflare.opened
     demo: omaflare.demoState
+    // Only ever the user's own Under Attack choices, saved so "off" can put
+    // back the level a zone had before.
+    onPersistLevels: function(levels) { omaflare.persistSettings({ levelsBefore: levels }) }
   }
 
   ShellIpc {
@@ -227,7 +259,7 @@ Panel {
     function show(): void { omaflare.open() }
     function hide(): void { omaflare.close() }
     function toggle(): void { omaflare.toggle() }
-    function refresh(): string { cf.refresh(); cf.loadZones(); return "ok" }
+    function refresh(): string { cf.refreshAll(); return "ok" }
     function status(): string {
       if (!cf.installed) return "missing"
       return cf.signedIn ? "signed in as " + (cf.whoami.profile || "default") : "signed out"
@@ -253,13 +285,15 @@ Panel {
       if (value !== "on" && value !== "off") return "value must be on or off"
       return cf.setDevMode(z, value === "on") ? "ok" : "busy"
     }
-    // attack <zone> <on|off>: Under Attack mode; off restores the level the
-    // zone had before, or medium.
+    // attack <zone> <on|off>: Under Attack mode. Off only acts on a zone that
+    // is Under Attack, and restores the level it had before, or medium. The
+    // reply says what happened: ok, restored to medium, reading level first
+    // (it goes ahead once the level is read), already on, not on, or busy.
     function attack(name: string, value: string): string {
       var z = omaflare.zoneByName(name)
       if (!z) return "unknown"
       if (value !== "on" && value !== "off") return "value must be on or off"
-      return cf.setUnderAttack(z, value === "on") ? "ok" : "busy"
+      return cf.setUnderAttack(z, value === "on")
     }
     function dns(name: string): string {
       var z = omaflare.zoneByName(name)
@@ -308,7 +342,7 @@ Panel {
     tooltipText: cf.somethingOn ? strings.t("tooltip.somethingOn") : omaflare.stateText
     onPressed: function(b) {
       if (b === Qt.RightButton) cf.openDashboard(null)
-      else if (b === Qt.MiddleButton) { cf.refresh(); cf.loadZones() }
+      else if (b === Qt.MiddleButton) { cf.refreshAll() }
       else omaflare.toggle()
     }
   }
@@ -334,14 +368,17 @@ Panel {
       onActivateRequested: { if (!omaflare.cursorActive) omaflare.cursorActive = true; else omaflare.activate() }
       onCloseRequested: {
         if (omaflare.copyFor !== "") omaflare.copyFor = ""
-        else if (omaflare.purgeArmed !== "") omaflare.purgeArmed = ""
+        else if (omaflare.armed !== "") omaflare.armed = ""
         else omaflare.close()
       }
       onTabRequested: function(direction) { omaflare.switchPanel(direction) }
       onTextKey: function(t) {
         if (omaflare.copyFor !== "" && /^[1-9]$/.test(t)) { omaflare.copyChoice(parseInt(t, 10) - 1); return }
         var k = t.toLowerCase()
-        var z = omaflare.selectedZone
+        // Zone keys act only on a zone the cursor visibly marks, so letters
+        // typed into a panel that has no search field can't change a zone.
+        var z = omaflare.cursorActive ? omaflare.selectedZone : null
+        if ("xmuocid".indexOf(k) !== -1 && !z) { omaflare.cursorActive = true; return }
         if (k === "x") omaflare.purge(z)
         else if (k === "m") omaflare.toggleDev(z)
         else if (k === "u") omaflare.toggleAttack(z)
@@ -349,7 +386,7 @@ Panel {
         else if (k === "c") omaflare.toggleCopy(z)
         else if (k === "i") omaflare.toggleDetails(z)
         else if (k === "d") omaflare.toggleDns(z)
-        else if (k === "r") { cf.refresh(); cf.loadZones(); if (z && omaflare.dnsFor === z.id) cf.loadRecords(z, true) }
+        else if (k === "r") cf.refreshZone(z)
         else if (k === "/" && search.visible) search.forceActiveFocus()
       }
 
@@ -405,7 +442,7 @@ Panel {
                   opacity: cf.loadingZones ? 0.5 : 1
                   hasCursor: omaflare.cursorActive && omaflare.cursor === omaflare.refreshIndex
                   onHovered: omaflare.hoverAt(omaflare.refreshIndex)
-                  onClicked: { cf.refresh(); cf.loadZones() }
+                  onClicked: { cf.refreshAll() }
                 }
 
                 HeroButton {
@@ -425,10 +462,10 @@ Panel {
             width: parent.width
             visible: text !== ""
             textFormat: Text.PlainText
-            text: omaflare.purgeArmed !== "" ? strings.t("purge.confirm").arg(omaflare.zoneById(omaflare.purgeArmed) ? omaflare.zoneById(omaflare.purgeArmed).name : "")
+            text: omaflare.armed !== "" ? omaflare.armedText()
               : cf.flashKey !== "" ? strings.t("status." + cf.flashKey)
               : cf.lastError !== "" || cf.errorKind !== "" ? omaflare.errorText() : ""
-            color: omaflare.purgeArmed !== "" || (cf.flashKey === "" && cf.lastError !== "") ? omaflare.urgent : omaflare.dim
+            color: omaflare.armed !== "" || (cf.flashKey === "" && cf.lastError !== "") ? omaflare.urgent : omaflare.dim
             font.family: omaflare.fontFamily
             font.pixelSize: Style.font.bodySmall
             wrapMode: Text.WordWrap
@@ -622,8 +659,8 @@ Panel {
         PanelActionButton {
           iconText: "\u{F00E2}"
           tooltipText: strings.t("action.purge")
-          foreground: omaflare.purgeArmed === block.zone.id ? omaflare.urgent : omaflare.foreground
-          hoverColor: omaflare.purgeArmed === block.zone.id ? omaflare.urgent : omaflare.accent
+          foreground: (omaflare.armed === "purge:" + block.zone.id) ? omaflare.urgent : omaflare.foreground
+          hoverColor: (omaflare.armed === "purge:" + block.zone.id) ? omaflare.urgent : omaflare.accent
           fontFamily: omaflare.fontFamily
           enabled: !cf.busy
           opacity: enabled ? 1 : 0.3
@@ -634,25 +671,25 @@ Panel {
         PanelActionButton {
           iconText: "\u{F05B7}"
           tooltipText: block.devOn ? strings.t("action.devOff") : strings.t("action.devOn")
-          foreground: block.devOn ? omaflare.urgent : omaflare.foreground
+          foreground: block.devOn || omaflare.armed === "dev:" + block.zone.id ? omaflare.urgent : omaflare.foreground
           hoverColor: omaflare.accent
           fontFamily: omaflare.fontFamily
           enabled: !cf.busy
           opacity: enabled ? 1 : 0.3
           onHovered: function(h) { if (h) omaflare.hoverAt(block.cursorIndex) }
-          onClicked: omaflare.toggleDev(block.zone)
+          onClicked: { omaflare.hoverAt(block.cursorIndex); omaflare.toggleDev(block.zone) }
         }
 
         PanelActionButton {
           iconText: "\u{F0ECC}"
           tooltipText: block.attackOn ? strings.t("action.attackOff") : strings.t("action.attackOn")
-          foreground: block.attackOn ? omaflare.urgent : omaflare.foreground
+          foreground: block.attackOn || omaflare.armed === "attack:" + block.zone.id ? omaflare.urgent : omaflare.foreground
           hoverColor: omaflare.accent
           fontFamily: omaflare.fontFamily
           enabled: !cf.busy
           opacity: enabled ? 1 : 0.3
           onHovered: function(h) { if (h) omaflare.hoverAt(block.cursorIndex) }
-          onClicked: omaflare.toggleAttack(block.zone)
+          onClicked: { omaflare.hoverAt(block.cursorIndex); omaflare.toggleAttack(block.zone) }
         }
 
         PanelActionButton {
