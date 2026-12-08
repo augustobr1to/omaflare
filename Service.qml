@@ -52,6 +52,13 @@ Item {
   property string flashKey: ""
   property string _flashOnSuccess: ""
   property string _actionZone: ""
+  // Set while the running action is an Under Attack "off", so its saved level
+  // is dropped only if Cloudflare accepted it.
+  property bool _actionAttackOff: false
+  // A generation per zone, bumped when an action on it starts and ends. A
+  // security read started under an older generation may describe the level
+  // from before the action, so its answer is dropped and the read redone.
+  property var _secGen: ({})
   readonly property bool busy: actionProc.busy
 
   readonly property bool signedIn: whoami.authenticated
@@ -123,12 +130,17 @@ Item {
     runRead("sec:" + zone.id, command)
   }
 
+  function bumpGen(id) {
+    if (id === "") return
+    _secGen = setIn(_secGen, id, (_secGen[id] || 0) + 1)
+  }
+
   // Start a read on a free reader, or queue it until one is free.
   function runRead(key, command) {
     loading = setIn(loading, key, true)
     for (var q = 0; q < _readQueue.length; q++) if (_readQueue[q].key === key) return
     var queue = _readQueue.slice()
-    queue.push({ key: key, command: command })
+    queue.push({ key: key, command: command, gen: _secGen[key.slice(4)] || 0 })
     _readQueue = queue
     pumpReads()
   }
@@ -141,13 +153,21 @@ Item {
       var job = queue.shift()
       _readQueue = queue
       worker.key = job.key
+      worker.gen = job.gen
       worker.start(job.command)
     }
   }
 
-  function readFinished(key, exitCode, out, err) {
+  function readFinished(key, gen, exitCode, out, err) {
     loading = setIn(loading, key, undefined)
     var id = key.slice(4)
+    if (key.indexOf("sec:") === 0 && gen !== (_secGen[id] || 0)) {
+      // Started before an action on this zone finished: read again.
+      var again = zoneById(id)
+      if (again) loadSecurity(again, true)
+      Qt.callLater(pumpReads)
+      return
+    }
     if (key.indexOf("dns:") === 0) {
       var parsed = Model.parseRecords(out)
       if (exitCode === 0 && parsed.ok) records = setIn(records, id, parsed)
@@ -161,7 +181,11 @@ Item {
         var on = _pendingAttack[id]
         _pendingAttack = setIn(_pendingAttack, id, undefined)
         var zone = zoneById(id)
-        if (zone && security[id] !== undefined) setUnderAttack(zone, on)
+        if (zone && security[id] !== undefined && setUnderAttack(zone, on) === "busy") {
+          // Another change was running; say so rather than drop it quietly.
+          lastError = ""
+          errorKind = "attackBusy"
+        }
       }
     }
     Qt.callLater(pumpReads)
@@ -183,9 +207,12 @@ Item {
     if (demoing) { flash(flashKey); return true }
     lastError = ""
     errorKind = ""
+    if (!actionProc.start(command)) return false
     _actionZone = zoneId
     _flashOnSuccess = flashKey
-    return actionProc.start(command)
+    _actionAttackOff = false
+    bumpGen(zoneId)
+    return true
   }
 
   function setDevMode(zone, on) {
@@ -223,14 +250,14 @@ Item {
     var flashKey = on ? "attackOn" : (plan.fallback ? "attackOffMedium" : "attackOff")
     if (demoing) { security = setIn(security, zone.id, plan.level); flash(flashKey); return plan.fallback ? "restored to medium" : "ok" }
     if (!runAction(Model.securityCommand(zone.id, plan.level), zone.id, flashKey)) return "busy"
-    if (on && plan.save !== "") saveLevel(zone.id, plan.save)
-    else if (!on) saveLevel(zone.id, undefined)
+    _actionAttackOff = !on
+    var saved = Model.levelsBeforeAttack(levelsBefore, zone.id, on, plan)
+    if (saved !== null) storeLevels(saved)
     security = setIn(security, zone.id, plan.level)
     return plan.fallback ? "restored to medium" : "ok"
   }
 
-  function saveLevel(id, level) {
-    var next = setIn(levelsBefore, id, level)
+  function storeLevels(next) {
     _levelsLocal = next
     persistLevels(next)
   }
@@ -355,12 +382,16 @@ Item {
     onFinished: function(exitCode, out, err) {
       if (exitCode === 0) root.flash(root._flashOnSuccess)
       else root.fail(err)
+      var id = root._actionZone
+      var cleared = Model.levelsAfterAttack(root.levelsBefore, id, !root._actionAttackOff, exitCode === 0)
+      if (cleared !== null) root.storeLevels(cleared)
+      root._actionAttackOff = false
       // Whatever the outcome, read the zone's level again rather than trust
-      // the optimistic one.
-      var known = root.security[root._actionZone] !== undefined
-      root.security = root.setIn(root.security, root._actionZone, undefined)
-      var zone = root.zoneById(root._actionZone)
-      if (known && zone) root.loadSecurity(zone, true)
+      // the optimistic one; reads started before now are stale.
+      root.bumpGen(id)
+      root.security = root.setIn(root.security, id, undefined)
+      var zone = root.zoneById(id)
+      if (zone) root.loadSecurity(zone, true)
       root.loadZones()
     }
   }
@@ -371,7 +402,8 @@ Item {
     model: 2
     delegate: Run {
       property string key: ""
-      onFinished: function(exitCode, out, err) { root.readFinished(key, exitCode, out, err) }
+      property int gen: 0
+      onFinished: function(exitCode, out, err) { root.readFinished(key, gen, exitCode, out, err) }
     }
   }
 }

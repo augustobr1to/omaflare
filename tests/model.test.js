@@ -197,3 +197,27 @@ test("a timed-out run is its own kind of error", () => {
   assert.equal(M.classifyError("timed out"), "timeout")
   assert.equal(M.classifyError("connection timed out after 5000ms"), "network")
 })
+
+test("the saved level survives a failed off and is set before on", () => {
+  const Z = "0123456789abcdef0123456789abcdef"
+  const on = M.attackPlan("high", true, "")
+  // On: the level is saved before the change, so a timed-out "on" that
+  // Cloudflare applied still restores to high.
+  assert.deepEqual(plain(M.levelsBeforeAttack({}, Z, true, on)), { [Z]: "high" })
+  // An "on" that fails leaves the saved level in place (nothing is cleared).
+  assert.equal(M.levelsAfterAttack({ [Z]: "high" }, Z, true, false), null)
+  assert.equal(M.levelsAfterAttack({ [Z]: "high" }, Z, true, true), null)
+  // Off: nothing is saved beforehand, and the level is kept when it fails.
+  const off = M.attackPlan("under_attack", false, "high")
+  assert.equal(off.level, "high")
+  assert.equal(M.levelsBeforeAttack({ [Z]: "high" }, Z, false, off), null)
+  assert.equal(M.levelsAfterAttack({ [Z]: "high" }, Z, false, false), null)
+  // The retry after a failed off still restores high, not medium.
+  assert.equal(M.attackPlan("under_attack", false, "high").level, "high")
+  // Only a successful off drops it.
+  assert.deepEqual(plain(M.levelsAfterAttack({ [Z]: "high", other: "low" }, Z, false, true)), { other: "low" })
+  // Bad ids and unrestorable levels change nothing.
+  assert.equal(M.levelsBeforeAttack({}, "../x", true, on), null)
+  assert.equal(M.levelsBeforeAttack({}, Z, true, M.attackPlan("weird", true, "")), null)
+  assert.equal(M.levelsAfterAttack(null, Z, false, true), null)
+})

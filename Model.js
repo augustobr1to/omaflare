@@ -208,6 +208,34 @@ function attackPlan(current, on, before) {
   return { ok: true, level: back || "medium", save: "", fallback: back === "" }
 }
 
+// The saved levels around an Under Attack change. The level a zone had is
+// saved before turning Under Attack on: harmless if the change then fails
+// (it is only ever used to leave Under Attack, and the next "on" replaces
+// it), and it covers an "on" that times out after Cloudflare applied it.
+// The saved level is dropped only once an "off" has succeeded, so a failed
+// "off" keeps it for the retry instead of falling back to medium.
+function levelsBeforeAttack(levels, id, on, plan) {
+  var key = safeId(id)
+  if (!on || key === "" || !plan || !plan.ok || !restorable(plan.save)) return null
+  var next = copyLevels(levels)
+  next[key] = plan.save
+  return next
+}
+
+function levelsAfterAttack(levels, id, on, succeeded) {
+  var key = safeId(id)
+  if (on || !succeeded || key === "" || !levels || levels[key] === undefined) return null
+  var next = copyLevels(levels)
+  delete next[key]
+  return next
+}
+
+function copyLevels(levels) {
+  var next = {}
+  if (levels && typeof levels === "object") for (var k in levels) next[k] = levels[k]
+  return next
+}
+
 function restorable(level) {
   return SECURITY_LEVELS.indexOf(level) !== -1 && level !== "under_attack"
 }
@@ -366,7 +394,7 @@ if (typeof module !== "undefined") {
     loginCommand: loginCommand, logoutCommand: logoutCommand, dashboardUrl: dashboardUrl,
     copyOptions: copyOptions, filterZones: filterZones, classifyError: classifyError, firstLine: firstLine,
     minutesLeft: minutesLeft, demo: demo, SECURITY_LEVELS: SECURITY_LEVELS, clean: clean,
-    attackPlan: attackPlan, restorable: restorable, parseLevelsBefore: parseLevelsBefore,
+    attackPlan: attackPlan, levelsBeforeAttack: levelsBeforeAttack, levelsAfterAttack: levelsAfterAttack, restorable: restorable, parseLevelsBefore: parseLevelsBefore,
     arm: arm, armedZone: armedZone, armedAction: armedAction
   }
 }

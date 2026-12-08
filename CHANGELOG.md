@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.3
+
+- Under Attack keeps the level to restore until an "off" actually succeeds. Before, a failed "off" (network error, rate limit, timeout) forgot it, so the retry fell back to medium.
+- After every change, the zone's security level is read again, and a read that started before the change finished is thrown away and redone, so the panel never shows (or saves) the level from before the change.
+- An Under Attack request that was waiting for the zone's level, and then found another change still running, now says so instead of being dropped quietly.
+
 ## 1.0.2
 
 - Right-to-left languages (Arabic, Hebrew, Persian, Urdu): the zone rows, the labelled lines and the DNS records are laid out with anchors, so they mirror properly instead of overlapping.

@@ -203,6 +203,7 @@ Panel {
     if (cf.errorKind === "network") return strings.t("error.network")
     if (cf.errorKind === "rate") return strings.t("error.rate")
     if (cf.errorKind === "timeout") return strings.t("error.timeout")
+    if (cf.errorKind === "attackBusy") return strings.t("error.attackBusy")
     return cf.lastError
   }
 

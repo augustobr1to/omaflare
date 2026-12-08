@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "augustobr1to.omaflare",
   "name": "Omaflare",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "author": "augustobr1to",
   "license": "MIT",
   "description": "Cloudflare in the Omarchy bar through the cf CLI: your zones, DNS records, cache purge, Development Mode and Under Attack, with the dashboard one key away.",
