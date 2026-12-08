@@ -279,6 +279,18 @@ function dashboardUrl(zone) {
   return "https://dash.cloudflare.com/" + account + "/" + name
 }
 
+// A zone by name, for script commands. The same name can belong to two zones
+// (one "moved" away, one active), so a name that matches several zones
+// resolves only when exactly one of them is active; otherwise nothing.
+function zoneByName(zones, name) {
+  var list = Array.isArray(zones) ? zones : []
+  var matches = []
+  for (var i = 0; i < list.length; i++) if (list[i] && list[i].name === name) matches.push(list[i])
+  if (matches.length === 1) return matches[0]
+  var active = matches.filter(function(z) { return z.status === "active" })
+  return active.length === 1 ? active[0] : null
+}
+
 function copyOptions(zone) {
   var options = []
   if (!zone) return options
@@ -392,7 +404,7 @@ if (typeof module !== "undefined") {
     zonesCommand: zonesCommand, recordsCommand: recordsCommand, settingCommand: settingCommand,
     devModeCommand: devModeCommand, securityCommand: securityCommand, purgeCommand: purgeCommand,
     loginCommand: loginCommand, logoutCommand: logoutCommand, dashboardUrl: dashboardUrl,
-    copyOptions: copyOptions, filterZones: filterZones, classifyError: classifyError, firstLine: firstLine,
+    copyOptions: copyOptions, zoneByName: zoneByName, filterZones: filterZones, classifyError: classifyError, firstLine: firstLine,
     minutesLeft: minutesLeft, demo: demo, SECURITY_LEVELS: SECURITY_LEVELS, clean: clean,
     attackPlan: attackPlan, levelsBeforeAttack: levelsBeforeAttack, levelsAfterAttack: levelsAfterAttack, restorable: restorable, parseLevelsBefore: parseLevelsBefore,
     arm: arm, armedZone: armedZone, armedAction: armedAction

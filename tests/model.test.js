@@ -221,3 +221,18 @@ test("the saved level survives a failed off and is set before on", () => {
   assert.equal(M.levelsBeforeAttack({}, Z, true, M.attackPlan("weird", true, "")), null)
   assert.equal(M.levelsAfterAttack(null, Z, false, true), null)
 })
+
+test("a name shared by a moved and an active zone resolves to the active one", () => {
+  const zones = [
+    { id: "1".repeat(32), name: "example.com", status: "moved" },
+    { id: "2".repeat(32), name: "example.com", status: "active" },
+    { id: "3".repeat(32), name: "example.net", status: "pending" },
+    { id: "4".repeat(32), name: "twice.example", status: "active" },
+    { id: "5".repeat(32), name: "twice.example", status: "active" }
+  ]
+  assert.equal(M.zoneByName(zones, "example.com").id, "2".repeat(32))
+  assert.equal(M.zoneByName(zones, "example.net").id, "3".repeat(32))
+  assert.equal(M.zoneByName(zones, "twice.example"), null)
+  assert.equal(M.zoneByName(zones, "nope.example"), null)
+  assert.equal(M.zoneByName(null, "x"), null)
+})

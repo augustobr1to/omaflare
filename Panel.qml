@@ -81,10 +81,7 @@ Panel {
     return null
   }
 
-  function zoneByName(name) {
-    for (var i = 0; i < cf.zones.length; i++) if (cf.zones[i].name === name) return cf.zones[i]
-    return null
-  }
+  function zoneByName(name) { return Model.zoneByName(cf.zones, name) }
 
   function toggleCopy(zone) {
     if (!zone) return

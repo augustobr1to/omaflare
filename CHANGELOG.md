@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.4
+
+Found by testing against a real Cloudflare account (12 zones; purge, Development Mode and Under Attack all confirmed live):
+
+- Script commands that take a zone name (`purge`, `devmode`, `attack`, …) no longer pick the wrong zone when an account has two zones with the same name, such as one that was moved away and one that is active. They use the active one, and refuse a name that still matches more than one.
+
 ## 1.0.3
 
 - Under Attack keeps the level to restore until an "off" actually succeeds. Before, a failed "off" (network error, rate limit, timeout) forgot it, so the retry fell back to medium.

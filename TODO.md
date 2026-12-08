@@ -2,7 +2,7 @@
 
 ## Confirm on a real machine
 
-- [ ] **Signed-in output**: `cf auth whoami` was only seen signed out; check which fields it adds when signed in, and that every action works against a real zone.
+- [x] **Real account** (2026-12-08, cf 1.0.0-rc.7, 12 zones): signed-in whoami, zones, DNS records, security level, Development Mode on/off, Under Attack on/off (restored to medium) and purge everything all confirmed through Omaflare on one zone.
 - [ ] **cf is a release candidate** (1.0.0-rc.7 when this was written). Recheck the commands with `--dry-run` when it reaches 1.0.
 
 ## Features
