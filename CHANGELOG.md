@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.0.5
+
+Marketplace review: Under Attack changes could overwrite a newer Cloudflare security level.
+
+- Every Under Attack change, from the panel or the `attack` script command, now reads the zone's security level from Cloudflare first and plans from that, never from the level the panel last saw. A level set from the dashboard since then is no longer overwritten, and is the one saved to restore.
+- Turning Under Attack on for a zone that already is changes nothing. Turning it off for a zone that is no longer Under Attack keeps the level it has now, says so, and forgets the saved level, which no longer applies. Off on a zone still Under Attack restores the saved level, or says it fell back to medium, and forgets the saved level only once Cloudflare accepted it.
+- Development Mode works the same way: its current state is read first and it is changed only if it isn't already as asked.
+- If that read fails or times out, nothing is changed and the status line says so.
+- The `attack` and `devmode` script commands reply as soon as the read starts; the outcome shows on the status line.
+
 ## 1.0.4
 
 Found by testing against a real Cloudflare account (12 zones; purge, Development Mode and Under Attack all confirmed live):

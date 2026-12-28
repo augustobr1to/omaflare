@@ -236,3 +236,72 @@ test("a name shared by a moved and an active zone resolves to the active one", (
   assert.equal(M.zoneByName(zones, "nope.example"), null)
   assert.equal(M.zoneByName(null, "x"), null)
 })
+
+test("Under Attack is planned from a fresh read, never from the cached level", () => {
+  const Z = "0123456789abcdef0123456789abcdef"
+  const read = (value) => JSON.stringify({ id: "security_level", value: value, editable: true })
+  // The panel cached medium, then the dashboard set high: on saves high.
+  const cached = "medium"
+  const fresh = M.freshValue(0, read("high"), "security_level")
+  assert.notEqual(fresh, cached)
+  const on = M.attackDecision(fresh, true, { [Z]: "low" }, Z)
+  assert.equal(on.write, true)
+  assert.equal(on.level, "under_attack")
+  assert.deepEqual(plain(on.levels), { [Z]: "high" })
+  assert.equal(on.reply, "ok")
+  // Already Under Attack (set from the dashboard): nothing is written.
+  const already = M.attackDecision("under_attack", true, {}, Z)
+  assert.equal(already.write, false)
+  assert.equal(already.reply, "already on")
+  assert.equal(already.levels, null)
+  // A level outside the known ones is not saved, and drops a stale saved one.
+  const odd = M.attackDecision("strange", true, { [Z]: "low" }, Z)
+  assert.equal(odd.write, true)
+  assert.deepEqual(plain(odd.levels), {})
+})
+
+test("Under Attack off keeps a level set elsewhere and drops the stale saved one", () => {
+  const Z = "0123456789abcdef0123456789abcdef", other = "f".repeat(32)
+  // The dashboard moved the zone from under_attack to high before off.
+  const off = M.attackDecision("high", false, { [Z]: "medium", [other]: "low" }, Z)
+  assert.equal(off.write, false)
+  assert.equal(off.reply, "not on; kept high")
+  assert.equal(off.kept, "high")
+  assert.deepEqual(plain(off.levels), { [other]: "low" })
+  // Nothing saved: nothing to drop.
+  assert.equal(M.attackDecision("high", false, {}, Z).levels, null)
+  // Still Under Attack: restore the saved level; it is cleared only after the
+  // write succeeds (levelsAfterAttack), so the plan leaves it alone.
+  const back = M.attackDecision("under_attack", false, { [Z]: "low" }, Z)
+  assert.deepEqual([back.write, back.level, back.levels, back.reply], [true, "low", null, "ok"])
+  const medium = M.attackDecision("under_attack", false, {}, Z)
+  assert.deepEqual([medium.write, medium.level, medium.reply, medium.flash], [true, "medium", "restored to medium", "attackOffMedium"])
+})
+
+test("a failed or timed-out read changes nothing", () => {
+  const Z = "0123456789abcdef0123456789abcdef"
+  const read = JSON.stringify({ id: "security_level", value: "high" })
+  assert.equal(M.freshValue(1, read, "security_level"), "")
+  assert.equal(M.freshValue(-1, "", "security_level"), "")
+  assert.equal(M.freshValue(0, "not json", "security_level"), "")
+  // An answer about another setting is not this one.
+  assert.equal(M.freshValue(0, read, "development_mode"), "")
+  assert.equal(M.freshValue(0, read, "security_level"), "high")
+  for (const on of [true, false]) {
+    const d = M.attackDecision(M.freshValue(-1, "", "security_level"), on, { [Z]: "high" }, Z)
+    assert.deepEqual([d.write, d.levels, d.reply], [false, null, "read failed"])
+  }
+  assert.equal(M.attackDecision("high", true, {}, "../x").write, false)
+  assert.deepEqual(plain(M.devDecision("", true)), { write: false, reply: "read failed", flash: "" })
+})
+
+test("Development Mode is planned from a fresh read", () => {
+  const read = (value) => JSON.stringify({ id: "development_mode", value: value, editable: true, time_remaining: null })
+  // Cached off, but the dashboard turned it on: asking for on writes nothing.
+  const fresh = M.freshValue(0, read("on"), "development_mode")
+  assert.deepEqual(plain(M.devDecision(fresh, true)), { write: false, reply: "already on", flash: "devAlreadyOn" })
+  assert.deepEqual(plain(M.devDecision(fresh, false)), { write: true, reply: "ok", flash: "devOff" })
+  assert.deepEqual(plain(M.devDecision("off", true)), { write: true, reply: "ok", flash: "devOn" })
+  assert.equal(M.devDecision("off", false).write, false)
+  assert.equal(M.devDecision("maybe", true).write, false)
+})

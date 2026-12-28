@@ -43,13 +43,19 @@ Item {
   readonly property var levelsBefore: _levelsLocal !== null ? _levelsLocal
     : Model.parseLevelsBefore(settings ? settings.levelsBefore : null)
   property var _levelsLocal: null
-  // Under Attack requests waiting for the zone's level to be read first.
+  // Under Attack and Development Mode requests waiting for a fresh read of
+  // the zone's setting: every change is planned from what Cloudflare says
+  // now, never from the cached value, which the dashboard may have changed.
   property var _pendingAttack: ({})
+  property var _pendingDev: ({})
   // Reads waiting for a free reader.
   property var _readQueue: []
   property string lastError: ""
   property string errorKind: ""
   property string flashKey: ""
+  // A level named by the status, such as the one kept by an "off" that found
+  // the zone no longer Under Attack.
+  property string flashArg: ""
   property string _flashOnSuccess: ""
   property string _actionZone: ""
   // Set while the running action is an Under Attack "off", so its saved level
@@ -68,7 +74,8 @@ Item {
     return false
   }
 
-  function flash(key) {
+  function flash(key, arg) {
+    flashArg = arg || ""
     flashKey = key
     flashTimer.restart()
   }
@@ -138,9 +145,16 @@ Item {
   // Start a read on a free reader, or queue it until one is free.
   function runRead(key, command) {
     loading = setIn(loading, key, true)
-    for (var q = 0; q < _readQueue.length; q++) if (_readQueue[q].key === key) return
+    var gen = _secGen[key.slice(4)] || 0
     var queue = _readQueue.slice()
-    queue.push({ key: key, command: command, gen: _secGen[key.slice(4)] || 0 })
+    for (var q = 0; q < queue.length; q++) {
+      if (queue[q].key !== key) continue
+      // Already waiting: it starts later, so it answers under today's generation.
+      queue[q] = { key: key, command: command, gen: gen }
+      _readQueue = queue
+      return
+    }
+    queue.push({ key: key, command: command, gen: gen })
     _readQueue = queue
     pumpReads()
   }
@@ -158,13 +172,26 @@ Item {
     }
   }
 
+  // A read of `key` waiting in the queue or running on a reader.
+  function readPending(key) {
+    for (var q = 0; q < _readQueue.length; q++) if (_readQueue[q].key === key) return true
+    for (var i = 0; i < readers.count; i++) {
+      var worker = readers.objectAt(i)
+      if (worker && worker.busy && worker.key === key) return true
+    }
+    return false
+  }
+
   function readFinished(key, gen, exitCode, out, err) {
     loading = setIn(loading, key, undefined)
     var id = key.slice(4)
-    if (key.indexOf("sec:") === 0 && gen !== (_secGen[id] || 0)) {
-      // Started before an action on this zone finished: read again.
+    if (key.indexOf("dns:") !== 0 && gen !== (_secGen[id] || 0)) {
+      // Started before an action or a change request on this zone: read
+      // again, unless a newer read of it is already waiting or running.
       var again = zoneById(id)
-      if (again) loadSecurity(again, true)
+      if (readPending(key)) loading = setIn(loading, key, true)
+      else if (again && key.indexOf("sec:") === 0) loadSecurity(again, true)
+      else if (again && _pendingDev[id] !== undefined) runRead(key, Model.settingCommand(id, "development_mode"))
       Qt.callLater(pumpReads)
       return
     }
@@ -176,16 +203,20 @@ Item {
       var setting = Model.parseSetting(out)
       if (exitCode === 0 && setting.ok) security = setIn(security, id, setting.value)
       else fail(err)
-      // An Under Attack request that waited for this read goes ahead now.
+      // An Under Attack request that waited for this read is planned from it.
       if (_pendingAttack[id] !== undefined) {
         var on = _pendingAttack[id]
         _pendingAttack = setIn(_pendingAttack, id, undefined)
         var zone = zoneById(id)
-        if (zone && security[id] !== undefined && setUnderAttack(zone, on) === "busy") {
-          // Another change was running; say so rather than drop it quietly.
-          lastError = ""
-          errorKind = "attackBusy"
-        }
+        if (zone) applyAttack(zone, on, Model.freshValue(exitCode, out, "security_level"))
+      }
+    } else if (key.indexOf("dev:") === 0) {
+      if (exitCode !== 0) fail(err)
+      if (_pendingDev[id] !== undefined) {
+        var devOn = _pendingDev[id]
+        _pendingDev = setIn(_pendingDev, id, undefined)
+        var devZone = zoneById(id)
+        if (devZone) applyDev(devZone, devOn, Model.freshValue(exitCode, out, "development_mode"))
       }
     }
     Qt.callLater(pumpReads)
@@ -215,46 +246,109 @@ Item {
     return true
   }
 
-  function setDevMode(zone, on) {
-    if (!zone) return false
-    if (demoing) {
-      var list = []
-      for (var i = 0; i < zones.length; i++) {
-        var z = zones[i]
-        if (z.id === zone.id) { var copy = {}; for (var k in z) copy[k] = z[k]; copy.devSeconds = on ? 10800 : 0; z = copy }
-        list.push(z)
-      }
-      zones = list
-      flash(on ? "devOn" : "devOff")
-      return true
-    }
-    return runAction(Model.devModeCommand(zone.id, on), zone.id, on ? "devOn" : "devOff")
+  // Read a zone's setting afresh for a change request. A read of it already
+  // under way started before the request, so it is redone (see readFinished).
+  function readFresh(zone, prefix, command) {
+    if (command.length === 0) return false
+    bumpGen(zone.id)
+    runRead(prefix + zone.id, command)
+    return true
   }
 
-  // Turn Under Attack on or off. Returns what happened, for the panel and IPC:
-  //   "ok", "restored to medium", "reading level first", "already on",
-  //   "not on", "busy" or "unknown level". Nothing changes while the zone's
-  //   current level is unknown: it is read first and the request carried out
-  //   once it arrives, so "off" never lowers a zone that wasn't Under Attack.
+  // The current setting couldn't be read, so nothing was changed.
+  function readFailed() {
+    if (errorKind !== "auth") errorKind = "readFailed"
+  }
+
+  // Turn Development Mode on or off. Returns "reading first" (the change is
+  // planned once a fresh read of the zone's setting arrives), "busy" or
+  // "unknown zone"; the outcome shows on the status line.
+  function setDevMode(zone, on) {
+    if (!zone) return "unknown zone"
+    if (demoing) return applyDev(zone, on, zone.devSeconds > 0 ? "on" : "off")
+    if (actionProc.busy) return "busy"
+    _pendingDev = setIn(_pendingDev, zone.id, on)
+    if (readFresh(zone, "dev:", Model.settingCommand(zone.id, "development_mode"))) return "reading first"
+    _pendingDev = setIn(_pendingDev, zone.id, undefined)
+    return "unknown zone"
+  }
+
+  // Carry out a Development Mode request, planned from `fresh` ("on", "off",
+  // or "" when the read failed or timed out).
+  function applyDev(zone, on, fresh) {
+    var d = Model.devDecision(fresh, on)
+    if (d.reply === "read failed") { readFailed(); return d.reply }
+    if (demoing) {
+      if (d.write) {
+        var list = []
+        for (var i = 0; i < zones.length; i++) {
+          var z = zones[i]
+          if (z.id === zone.id) { var copy = {}; for (var k in z) copy[k] = z[k]; copy.devSeconds = on ? 10800 : 0; z = copy }
+          list.push(z)
+        }
+        zones = list
+      }
+      flash(d.flash)
+      return d.reply
+    }
+    if (!d.write) {
+      // Already as asked, perhaps from the dashboard: show it, change nothing.
+      flash(d.flash)
+      loadZones()
+      return d.reply
+    }
+    if (!runAction(Model.devModeCommand(zone.id, on), zone.id, d.flash)) {
+      // Another change was running; say so rather than drop it quietly.
+      lastError = ""
+      errorKind = "devBusy"
+      return "busy"
+    }
+    return d.reply
+  }
+
+  // Turn Under Attack on or off. Returns "reading level first" (the change is
+  // planned once a fresh read of the zone's level arrives), "busy" or
+  // "unknown zone"; the outcome shows on the status line. The level is always
+  // read again first, so a level set from the dashboard since the last read
+  // is neither overwritten nor saved as the one to restore.
   function setUnderAttack(zone, on) {
     if (!zone) return "unknown zone"
-    var current = security[zone.id]
-    if (current === undefined && demoing) current = "medium"
-    if (current === undefined) {
-      _pendingAttack = setIn(_pendingAttack, zone.id, on)
-      loadSecurity(zone, true)
-      return "reading level first"
+    if (demoing) return applyAttack(zone, on, security[zone.id] || "medium")
+    if (actionProc.busy) return "busy"
+    _pendingAttack = setIn(_pendingAttack, zone.id, on)
+    if (readFresh(zone, "sec:", Model.settingCommand(zone.id, "security_level"))) return "reading level first"
+    _pendingAttack = setIn(_pendingAttack, zone.id, undefined)
+    return "unknown zone"
+  }
+
+  // Carry out an Under Attack request, planned from `fresh`, the level read
+  // just now ("" when the read failed or timed out). Returns what happened:
+  //   "ok", "restored to medium", "already on", "not on; kept <level>",
+  //   "read failed" or "busy".
+  function applyAttack(zone, on, fresh) {
+    var d = Model.attackDecision(fresh, on, levelsBefore, zone.id)
+    if (d.reply === "read failed") { readFailed(); return d.reply }
+    if (demoing) {
+      if (d.write) security = setIn(security, zone.id, d.level)
+      flash(d.flash, d.kept)
+      return d.reply
     }
-    var plan = Model.attackPlan(current, on, levelsBefore[zone.id])
-    if (!plan.ok) return plan.reason === "already" ? "already on" : plan.reason === "notOn" ? "not on" : "unknown level"
-    var flashKey = on ? "attackOn" : (plan.fallback ? "attackOffMedium" : "attackOff")
-    if (demoing) { security = setIn(security, zone.id, plan.level); flash(flashKey); return plan.fallback ? "restored to medium" : "ok" }
-    if (!runAction(Model.securityCommand(zone.id, plan.level), zone.id, flashKey)) return "busy"
+    if (!d.write) {
+      // An "off" that found another level drops the stale saved one.
+      if (d.levels !== null) storeLevels(d.levels)
+      flash(d.flash, d.kept)
+      return d.reply
+    }
+    if (!runAction(Model.securityCommand(zone.id, d.level), zone.id, d.flash)) {
+      // Another change was running; say so rather than drop it quietly.
+      lastError = ""
+      errorKind = "attackBusy"
+      return "busy"
+    }
     _actionAttackOff = !on
-    var saved = Model.levelsBeforeAttack(levelsBefore, zone.id, on, plan)
-    if (saved !== null) storeLevels(saved)
-    security = setIn(security, zone.id, plan.level)
-    return plan.fallback ? "restored to medium" : "ok"
+    if (d.levels !== null) storeLevels(d.levels)
+    security = setIn(security, zone.id, d.level)
+    return d.reply
   }
 
   function storeLevels(next) {

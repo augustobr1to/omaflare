@@ -85,5 +85,11 @@
   "status.attackOffMedium": "Under Attack mode off. The earlier level wasn't known, so it's now medium",
   "error.timeout": "cf didn't answer in time",
   "status.withPlan": "%1 · %2",
-  "error.attackBusy": "Under Attack wasn't changed: another change was still running. Try again."
+  "error.attackBusy": "Under Attack wasn't changed: another change was still running. Try again.",
+  "status.attackAlready": "Under Attack mode was already on; nothing changed",
+  "status.attackNotOn": "Under Attack mode wasn't on, so the security level was kept at %1",
+  "status.devAlreadyOn": "Development Mode was already on; nothing changed",
+  "status.devAlreadyOff": "Development Mode was already off; nothing changed",
+  "error.devBusy": "Development Mode wasn't changed: another change was still running. Try again.",
+  "error.readFailed": "Couldn't read the zone's current setting from Cloudflare, so nothing was changed. Try again."
 }

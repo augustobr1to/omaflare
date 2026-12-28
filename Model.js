@@ -208,6 +208,77 @@ function attackPlan(current, on, before) {
   return { ok: true, level: back || "medium", save: "", fallback: back === "" }
 }
 
+// A setting read just now, for planning a change: the value when the read
+// succeeded and named the expected setting, "" otherwise. A change is never
+// planned from the cached value, since the dashboard may have changed it.
+function freshValue(exitCode, out, setting) {
+  if (exitCode !== 0) return ""
+  var parsed = parseSetting(out)
+  return parsed.ok && parsed.id === setting ? parsed.value : ""
+}
+
+// What an Under Attack request does, planned from the level read just now
+// (`fresh`, "" when the read failed or timed out) and the saved levels.
+//   { write, level, levels, reply, flash, kept }
+// `write`: run securityCommand(id, level). `levels`: the saved levels to
+// store now, or null to leave them. `reply`: what happened, in the words
+// setUnderAttack uses. `flash`: the status to show. `kept`: the level left
+// in place when nothing was written.
+function attackDecision(fresh, on, levels, zoneId) {
+  var id = safeId(zoneId)
+  var out = { write: false, level: "", levels: null, reply: "", flash: "", kept: "" }
+  if (id === "" || fresh === undefined || fresh === null || fresh === "") {
+    out.reply = "read failed"
+    return out
+  }
+  var saved = levels && typeof levels === "object" ? levels[id] : undefined
+  var plan = attackPlan(fresh, on, saved)
+  if (!plan.ok) {
+    out.kept = fresh
+    if (plan.reason === "already") { out.reply = "already on"; out.flash = "attackAlready"; return out }
+    // Off on a zone that isn't Under Attack: someone set another level since.
+    // Keep it, and forget the saved level, which no longer describes the zone.
+    out.reply = "not on; kept " + fresh
+    out.flash = "attackNotOn"
+    if (saved !== undefined) out.levels = withoutLevel(levels, id)
+    return out
+  }
+  out.write = true
+  out.level = plan.level
+  if (on) {
+    // Save the level read just now; a level we don't know replaces nothing
+    // with a stale one, so the old saved level is dropped instead.
+    out.levels = restorable(plan.save) ? withLevel(levels, id, plan.save) : (saved !== undefined ? withoutLevel(levels, id) : null)
+    out.reply = "ok"
+    out.flash = "attackOn"
+  } else {
+    out.reply = plan.fallback ? "restored to medium" : "ok"
+    out.flash = plan.fallback ? "attackOffMedium" : "attackOff"
+  }
+  return out
+}
+
+// What a Development Mode request does, planned from the value read just now
+// ("on", "off", or "" when the read failed). `on` is the state asked for.
+//   { write, reply, flash }
+function devDecision(fresh, on) {
+  if (fresh !== "on" && fresh !== "off") return { write: false, reply: "read failed", flash: "" }
+  if ((fresh === "on") === on) return { write: false, reply: on ? "already on" : "already off", flash: on ? "devAlreadyOn" : "devAlreadyOff" }
+  return { write: true, reply: "ok", flash: on ? "devOn" : "devOff" }
+}
+
+function withLevel(levels, id, level) {
+  var next = copyLevels(levels)
+  next[id] = level
+  return next
+}
+
+function withoutLevel(levels, id) {
+  var next = copyLevels(levels)
+  delete next[id]
+  return next
+}
+
 // The saved levels around an Under Attack change. The level a zone had is
 // saved before turning Under Attack on: harmless if the change then fails
 // (it is only ever used to leave Under Attack, and the next "on" replaces
@@ -406,7 +477,7 @@ if (typeof module !== "undefined") {
     loginCommand: loginCommand, logoutCommand: logoutCommand, dashboardUrl: dashboardUrl,
     copyOptions: copyOptions, zoneByName: zoneByName, filterZones: filterZones, classifyError: classifyError, firstLine: firstLine,
     minutesLeft: minutesLeft, demo: demo, SECURITY_LEVELS: SECURITY_LEVELS, clean: clean,
-    attackPlan: attackPlan, levelsBeforeAttack: levelsBeforeAttack, levelsAfterAttack: levelsAfterAttack, restorable: restorable, parseLevelsBefore: parseLevelsBefore,
+    attackPlan: attackPlan, freshValue: freshValue, attackDecision: attackDecision, devDecision: devDecision, levelsBeforeAttack: levelsBeforeAttack, levelsAfterAttack: levelsAfterAttack, restorable: restorable, parseLevelsBefore: parseLevelsBefore,
     arm: arm, armedZone: armedZone, armedAction: armedAction
   }
 }

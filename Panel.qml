@@ -191,7 +191,17 @@ Panel {
     if (cf.loading["sec:" + zone.id] === true) return strings.t("loading")
     var level = cf.security[zone.id]
     if (level === undefined) return ""
+    return levelText(level)
+  }
+
+  function levelText(level) {
     return Model.SECURITY_LEVELS.indexOf(level) !== -1 ? strings.t("security." + level) : level
+  }
+
+  // The status after a change; some name the level they left in place.
+  function flashText() {
+    var text = strings.t("status." + cf.flashKey)
+    return cf.flashArg !== "" ? text.arg(levelText(cf.flashArg)) : text
   }
 
   function errorText() {
@@ -201,6 +211,8 @@ Panel {
     if (cf.errorKind === "rate") return strings.t("error.rate")
     if (cf.errorKind === "timeout") return strings.t("error.timeout")
     if (cf.errorKind === "attackBusy") return strings.t("error.attackBusy")
+    if (cf.errorKind === "devBusy") return strings.t("error.devBusy")
+    if (cf.errorKind === "readFailed") return strings.t("error.readFailed")
     return cf.lastError
   }
 
@@ -276,17 +288,21 @@ Panel {
       if (!z) return "unknown"
       return cf.purge(z) ? "ok" : "busy"
     }
-    // devmode <zone> <on|off>
+    // devmode <zone> <on|off>: the zone's Development Mode is read again
+    // first and changed only if it isn't already so. Replies reading first,
+    // busy or unknown zone; the outcome shows on the status line.
     function devmode(name: string, value: string): string {
       var z = omaflare.zoneByName(name)
       if (!z) return "unknown"
       if (value !== "on" && value !== "off") return "value must be on or off"
-      return cf.setDevMode(z, value === "on") ? "ok" : "busy"
+      return cf.setDevMode(z, value === "on")
     }
-    // attack <zone> <on|off>: Under Attack mode. Off only acts on a zone that
-    // is Under Attack, and restores the level it had before, or medium. The
-    // reply says what happened: ok, restored to medium, reading level first
-    // (it goes ahead once the level is read), already on, not on, or busy.
+    // attack <zone> <on|off>: Under Attack mode. The zone's level is always
+    // read again first and the change planned from it: on saves that level
+    // to restore, off only acts on a zone that is still Under Attack and
+    // restores the saved level, or medium. Replies reading level first, busy
+    // or unknown zone; the outcome (on, off, restored to medium, already on,
+    // not on and kept, couldn't read) shows on the status line.
     function attack(name: string, value: string): string {
       var z = omaflare.zoneByName(name)
       if (!z) return "unknown"
@@ -461,9 +477,9 @@ Panel {
             visible: text !== ""
             textFormat: Text.PlainText
             text: omaflare.armed !== "" ? omaflare.armedText()
-              : cf.flashKey !== "" ? strings.t("status." + cf.flashKey)
+              : cf.flashKey !== "" ? omaflare.flashText()
               : cf.lastError !== "" || cf.errorKind !== "" ? omaflare.errorText() : ""
-            color: omaflare.armed !== "" || (cf.flashKey === "" && cf.lastError !== "") ? omaflare.urgent : omaflare.dim
+            color: omaflare.armed !== "" || (cf.flashKey === "" && (cf.lastError !== "" || cf.errorKind !== "")) ? omaflare.urgent : omaflare.dim
             font.family: omaflare.fontFamily
             font.pixelSize: Style.font.bodySmall
             wrapMode: Text.WordWrap

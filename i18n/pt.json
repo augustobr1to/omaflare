@@ -85,5 +85,11 @@
   "status.attackOffMedium": "Modo Under Attack desligado. O nível anterior não era conhecido, então agora é médio",
   "error.timeout": "O cf não respondeu a tempo",
   "status.withPlan": "%1 · %2",
-  "error.attackBusy": "O Under Attack não mudou: outra alteração ainda estava em andamento. Tente de novo."
+  "error.attackBusy": "O Under Attack não mudou: outra alteração ainda estava em andamento. Tente de novo.",
+  "status.attackAlready": "O modo Under Attack já estava ligado; nada mudou",
+  "status.attackNotOn": "O modo Under Attack não estava ligado, então o nível de segurança foi mantido em %1",
+  "status.devAlreadyOn": "O Development Mode já estava ligado; nada mudou",
+  "status.devAlreadyOff": "O Development Mode já estava desligado; nada mudou",
+  "error.devBusy": "O Development Mode não mudou: outra alteração ainda estava em andamento. Tente de novo.",
+  "error.readFailed": "Não foi possível ler a configuração atual da zona no Cloudflare, então nada mudou. Tente de novo."
 }
